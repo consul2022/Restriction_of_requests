@@ -18,6 +18,8 @@ from fastapi import FastAPI, HTTPException, status, Request, Body, Depends
 # Асинхронный Redis-клиент
 from redis.asyncio import Redis
 
+from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import Counter
 
 # Кэшируем подключение к Redis (один клиент на всё приложение)
 @lru_cache
@@ -26,7 +28,12 @@ def get_redis() -> Redis:
     # decode_responses=True — чтобы Redis возвращал строки, а не bytes
     return Redis(host="localhost", port=6379, decode_responses=True)
 
-
+# Счётчик заблокированных запросов по endpoint
+rate_limited_counter = Counter(
+    "rate_limited_requests_total",
+    "Total number of requests blocked by rate limiter",
+    ["endpoint"]
+)
 # Класс, инкапсулирующий логику rate limiting
 class RateLimiter:
     def __init__(self, redis: Redis):
@@ -122,19 +129,8 @@ def rate_limiter_factory(
 
 app = FastAPI()
 
-# Rate limiter для SQL endpoint
-rate_limiter_sql = rate_limiter_factory(
-    endpoint="sql_code",
-    max_requests=5,
-    window_seconds=5,
-)
-
-# Rate limiter для Python endpoint
-rate_limiter_python = rate_limiter_factory(
-    endpoint="python_code",
-    max_requests=5,
-    window_seconds=5,
-)
+rate_limiter_sql = rate_limiter_factory("sql_code", max_requests=5, window_seconds=5)
+rate_limiter_python = rate_limiter_factory("python_code", max_requests=5, window_seconds=5)
 
 
 # Endpoint для SQL-кода
@@ -154,7 +150,11 @@ async def send_python_code(
 ):
     return {"ok": True}
 
-
+instrumentator = Instrumentator(
+    should_group_status_codes=False,  # показываем отдельные коды
+    should_ignore_untemplated=True    # игнорируем endpoint без шаблона
+)
+instrumentator.instrument(app).expose(app)  # добавляет /metrics автоматически
 
 
 
